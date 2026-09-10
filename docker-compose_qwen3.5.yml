@@ -1,0 +1,113 @@
+services:
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: vllm
+    restart: unless-stopped
+    command:
+      - "--model"
+      - "Qwen/Qwen3.5-122B-A10B-FP8"
+      - "--served-model-name"
+      - "sonatrach-IA"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "--tensor-parallel-size"
+      - "2"                           # TP2: Sharded across 2 GPUs (leaves 2 GPUs free)
+      - "--enable-expert-parallel"    # Qwen3.5-122B-A10B is MoE; distributes experts across the 2 GPUs
+      - "--dtype"
+      - "auto"                        # Native FP8 weights (~63.5 GB per GPU)
+      - "--kv-cache-dtype"
+      - "auto"                        # FP8 KV cache: halves memory per token for 92K context
+      - "--gpu-memory-utilization"
+      - "0.85"                        # 85% of 141 GB HBM (~120 GB per GPU, ~56 GB for KV cache)
+      - "--max-model-len"
+      - "94208"                       # 92K context window (92 * 1024 tokens)
+      - "--enable-prefix-caching"     # RadixAttention: caches repeated RAG chunks & system prompts
+      - "--trust-remote-code"         # Allows loading Qwen custom layers and tokenizers
+      - "--enable-auto-tool-choice"
+      - "--tool-call-parser"
+      - "hermes"
+
+    ports:
+      - 8000:8000
+
+    volumes:
+      - /home/agent/models/Qwen3.5-122B-A10B-FP8/.cache/huggingface:/root/.cache/huggingface  
+
+    environment:
+      - HUGGING_FACE_HUB_TOKEN:
+      - HTTP_PROXY:
+      - http_proxy:
+      - HTTPS_PROXY:
+      - https_proxy:
+      - NO_PROXY:
+      - no_proxy:
+      - NCCL_DEBUG: "INFO"  #set to INFO to debug multi gpu comms
+      - NCCL_IB_DISABLE:
+      - NCCL_SOCKET_IFNAME:
+      - NCCL_P2P_DISABLE:
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              # device_ids: ['0', '1']     Pin to the two closest PCIe peers
+              count: 2                # Allocates 2 H200 GPUs
+              capabilities: [gpu]
+
+    ipc: host                         # Critical: bypasses container IPC boundary for shared memory
+    shm_size: "32gb"                 # Generous shared memory buffer for NCCL inter-GPU comms
+
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      stack:
+        soft: 67108864
+        hard: 67108864
+
+    networks:
+      - llmserver
+
+  openwebui:
+    image: spielberg901/shnova:v1.0
+    container_name: openwebui
+    restart: unless-stopped
+
+    ports:
+      - "3000:8080"
+
+    volumes:
+      - /home/llmserver/.open-webui:/app/backend/data
+
+    environment:
+      - DATABASE_URL:
+      - VECTOR_DB:
+      - PGVECTOR_DB_URL:
+      - OPENAI_API_BASE_URL:
+      - OPENAI_API_KEY:
+      - ENABLE_OLLAMA_API:
+      - HTTP_PROXY:
+      - http_proxy:
+      - HTTPS_PROXY:
+      - https_proxy:
+      - NO_PROXY:
+      - no_proxy:
+      - OAUTH_CLIENT_ID:
+      - ENABLE_OAUTH_SIGNUP:
+      - OAUTH_CLIENT_SECRET:
+      - OPENID_PROVIDER_URL:
+      - OAUTH_PROVIDER_NAME:
+      - WEBUI_URL:
+    
+    depends_on:
+      - vllm
+      
+    networks:
+      - llmserver
+
+networks:
+  llmserver:
+    name: llmserver
